@@ -284,6 +284,7 @@ struct Command: Identifiable {
             browser.searchTabsKey()
         },
         Command("tabs.overview", "Tab Overview", .tabs, KeyCombo("\\", shift: true)) { browser in
+            guard browser.prefs.tabOverview else { return }
             browser.toggleTabOverview()
         },
         // ⌥⌘N, Chrome's on the Mac: ⌃⌘S is the Mac's own Show Sidebar, and
@@ -658,6 +659,8 @@ extension Command {
     /// to the page.
     static let split: Set<String> = ["tabs.split", "tabs.focusLeftPane", "tabs.focusRightPane", "tabs.focusOtherPane",
                                      "tabs.swapSplit", "tabs.separateSplit"]
+    /// Tab Overview's command: with it off, not offered, and its key goes on to the page.
+    static let overview: Set<String> = ["tabs.overview"]
     /// The AI add-on's: with it off, not listed.
     static let ai: Set<String> = ["view.summarize", "view.ask"]
     /// Dark pages': with them off, not listed, and their keys go on to the page.

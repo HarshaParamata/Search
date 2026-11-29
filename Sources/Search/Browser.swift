@@ -187,6 +187,7 @@ final class Browser: NSObject, ObservableObject {
         stageResolution: Bool = false,
         force: Bool = false
     ) {
+        guard prefs.tabOverview else { return }
         for tab in tabs where visibleTabIDs.contains(tab.id) && tab.id != targetID {
             if stageResolution {
                 tab.captureOverviewStageSnapshotIfNeeded(force: force)
@@ -3655,6 +3656,15 @@ final class Browser: NSObject, ObservableObject {
                     if let row = parked[key] { parked[key]?.splits = row.splits.filter { Browser.holds($0, in: row.tabs) } }
                 }
                 writeSession(now: true)
+            }
+            .store(in: &bag)
+        prefs.$tabOverview
+            .dropFirst()
+            .sink { [weak self] on in
+                guard let self, !on else { return }
+                overviewPinch.reset()
+                for tab in tabs { tab.cancelOverviewSnapshotWork() }
+                dismissTabOverviewImmediately()
             }
             .store(in: &bag)
         prefs.$shielded
@@ -8330,6 +8340,7 @@ final class Browser: NSObject, ObservableObject {
 
     /// Toggles the visual Tab Overview grid (⇧⌘\).
     func toggleTabOverview() {
+        guard prefs.tabOverview else { return }
         if tabOverview {
             closeTabOverview()
         } else {
@@ -8339,6 +8350,7 @@ final class Browser: NSObject, ObservableObject {
 
     /// Opens Tab Overview without waking any sleeping tabs.
     func openTabOverview(captureSnapshots: Bool = true) {
+        guard prefs.tabOverview else { return }
         tabSwitcher.cancel()
         cancelTabEdit()
         suggesting = nil
@@ -8616,6 +8628,7 @@ final class Browser: NSObject, ObservableObject {
         pageZoomed: Bool = false,
         now: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) -> Bool {
+        guard prefs.tabOverview else { return false }
         if phase == .began {
             overviewOpenTicket &+= 1
         }
@@ -8774,11 +8787,12 @@ final class Browser: NSObject, ObservableObject {
     }
 
     func handleOverviewMomentum(phase momentum: NSEvent.Phase) -> Bool {
-        overviewPinch.handleMomentum(phase: momentum)
+        guard prefs.tabOverview else { return false }
+        return overviewPinch.handleMomentum(phase: momentum)
     }
 
     private func canOpenOverviewByPinch(pageZoomed: Bool) -> Bool {
-        guard !isPopup, !pageZoomed, !displayedTabs.isEmpty else { return false }
+        guard prefs.tabOverview, !isPopup, !pageZoomed, !displayedTabs.isEmpty else { return false }
         guard !welcoming, !newsShowing, !iphoneAsking, !makingSpace, !peekInFront,
               !veiling, !snapping, !reviewing, styling == nil,
               asking == nil, offering == nil, suggesting == nil,
@@ -10930,7 +10944,9 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
         tab.translateIfWanted()
         // Capture overview thumbnail (~0.5s after didFinish) so hero transition
         // always has live page content.
-        tab.scheduleOverviewSnapshot(after: 0.5)
+        if prefs.tabOverview {
+            tab.scheduleOverviewSnapshot(after: 0.5)
+        }
         // The icon is asked for whether or not the tab is showing one: it may
         // be turned on a moment later, and a tab that then has to wait for a
         // fetch looks broken.

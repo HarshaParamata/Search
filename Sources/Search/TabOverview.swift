@@ -61,7 +61,7 @@ struct TabOverviewOverlay: View {
     }
 
     var body: some View {
-        let showing = browser.tabOverview
+        let showing = (browser.prefs.tabOverview && browser.tabOverview)
             || motion.isInteracting
             || motion.isSettling
             || motion.closingSnapshot != nil
@@ -764,6 +764,17 @@ struct OverviewPinchState {
         } else if interactiveOpenBegan || (!overviewOpen && currentProgress > 0.001) {
             resetToPage()
         }
+        startedOpen = false
+        yieldedToPage = false
+        interactiveOpenBegan = false
+        interactiveCloseBegan = false
+        hapticFired = false
+        accumulated = 0
+        triggered = false
+        consumingMomentum = false
+    }
+
+    mutating func reset() {
         startedOpen = false
         yieldedToPage = false
         interactiveOpenBegan = false

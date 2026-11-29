@@ -160,6 +160,7 @@ enum AddressCommand: Equatable {
             guard prefs.splitView else { return false }
             if id != "tabs.split", browser.activeSplit == nil { return false }
         }
+        if Command.overview.contains(id), !prefs.tabOverview { return false }
         if Command.ai.contains(id), !prefs.ai { return false }
         if Command.dusk.contains(id), !prefs.darkensPages { return false }
         if Command.archive.contains(id), prefs.tabLife == .never { return false }

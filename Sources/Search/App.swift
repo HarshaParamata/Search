@@ -337,8 +337,10 @@ struct SearchApp: App {
                     .shortcut("tabs.previous")
                 Button("Search Tabs…") { browser.summon() }
                     .shortcut("tabs.search")
-                Button("Tab Overview") { browser.toggleTabOverview() }
-                    .shortcut("tabs.overview")
+                if browser.prefs.tabOverview {
+                    Button("Tab Overview") { browser.toggleTabOverview() }
+                        .shortcut("tabs.overview")
+                }
                 Divider()
                 if browser.prefs.splitView {
                     // The same key puts a pair apart: on a pair, the item
@@ -1664,6 +1666,7 @@ struct ContentView: View {
         let id = ObjectIdentifier(browser)
         if let old = ContentView.monitors[id] { NSEvent.removeMonitor(old) }
         let handleMagnify: (NSEvent.Phase, CGFloat, NSPoint, NSEvent.Phase) -> Bool = { phase, amount, point, momentum in
+            guard browser.prefs.tabOverview else { return false }
             guard let window,
                   window.attachedSheet == nil, window.sheetParent == nil, NSApp.modalWindow == nil else {
                 browser.cancelOverviewPinchIfInteracting()
@@ -1677,7 +1680,7 @@ struct ContentView: View {
         }
         ContentView.monitors[id] = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown, .magnify]) { event in
             if event.type == .magnify {
-                guard let window, event.window === window else { return event }
+                guard browser.prefs.tabOverview, let window, event.window === window else { return event }
                 return handleMagnify(event.phase, event.magnification, event.locationInWindow, event.momentumPhase) ? nil : event
             }
             if event.type != .keyDown, event.type != .flagsChanged {
@@ -1908,7 +1911,7 @@ struct ContentView: View {
             || ((key == "[" || key == "]" || key == "{" || key == "}") && shifted)
             || (key == "z" && browser.veiling)
             || (key == "k" && !shifted)
-            || (key == "\\" && shifted)
+            || (browser.prefs.tabOverview && key == "\\" && shifted)
             || (key == "r" && !shifted && !event.modifierFlags.contains(.option))
             || (!shifted && (event.keyCode == 123 || event.keyCode == 124) && !caretIn(event))
         guard !reserved, event.window?.firstResponder is PageView else { return false }
@@ -2299,6 +2302,7 @@ struct ContentView: View {
                 if command.section == .spaces, !browser.prefs.usesSpaces { return false }
                 if command.section == .profiles, !Profiles.shared.several { return false }
                 if Command.split.contains(command.id), !browser.prefs.splitView { return false }
+                if Command.overview.contains(command.id), !browser.prefs.tabOverview { return false }
                 if Command.ai.contains(command.id), !browser.prefs.ai { return false }
                 if Command.dusk.contains(command.id), !browser.prefs.darkensPages { return false }
                 if Command.archive.contains(command.id), browser.prefs.tabLife == .never { return false }
@@ -2456,6 +2460,7 @@ struct ContentView: View {
             // takes wherever it stopped. Pressed afresh, it puts it away.
             browser.searchTabsKey()
         case "\\" where shifted:
+            guard browser.prefs.tabOverview else { return false }
             if !event.isARepeat { browser.toggleTabOverview() }
         case "s" where shifted:
             browser.toggleSidebar()

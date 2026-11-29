@@ -9,6 +9,8 @@ final class TabOverviewThumbnailTests: XCTestCase {
     private var browser: Browser!
     private var windows: [NSWindow] = []
     private var activationPolicy: NSApplication.ActivationPolicy!
+    private var savedTabOverviewPref: Bool = false
+    private var savedTabOverviewStore: Any?
 
     override class func setUp() {
         TestWorld.enter()
@@ -19,13 +21,23 @@ final class TabOverviewThumbnailTests: XCTestCase {
         _ = NSApplication.shared
         activationPolicy = NSApp.activationPolicy()
         NSApp.setActivationPolicy(.prohibited)
+        savedTabOverviewStore = Store.settings.object(forKey: "tabs.overview")
+        Store.settings.removeObject(forKey: "tabs.overview")
         browser = Browser(record: WindowRecord())
+        savedTabOverviewPref = browser.prefs.tabOverview
+        browser.prefs.tabOverview = false
         browser.closeAll()
     }
 
     override func tearDown() {
+        browser.prefs.tabOverview = savedTabOverviewPref
         browser.closeAll()
         browser = nil
+        if let savedTabOverviewStore {
+            Store.settings.set(savedTabOverviewStore, forKey: "tabs.overview")
+        } else {
+            Store.settings.removeObject(forKey: "tabs.overview")
+        }
         for window in windows {
             if let web = window.contentView as? WKWebView {
                 web.setCameraCaptureState(.none, completionHandler: nil)
@@ -154,6 +166,7 @@ final class TabOverviewThumbnailTests: XCTestCase {
     }
 
     func testSwitchingTabsCapturesOutgoingTabWithoutWakingSleepingNeighbor() async throws {
+        browser.prefs.tabOverview = true
         let first = try await makeLoadedTab(title: "First Tab", html: "<body style='background:#882222'>First</body>")
         browser.prepare(first)
         browser.insert(first, at: browser.tabs.count)
@@ -232,6 +245,7 @@ final class TabOverviewThumbnailTests: XCTestCase {
 
         browser.prepare(sleeping)
         browser.insert(sleeping, at: 0)
+        browser.prefs.tabOverview = true
         browser.openTabOverview(captureSnapshots: false)
 
         try await waitUntil("overviewThumbnail re-hydrated from saved picture without waking") {

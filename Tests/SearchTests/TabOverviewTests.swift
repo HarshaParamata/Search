@@ -8,6 +8,8 @@ final class TabOverviewTests: XCTestCase {
     private var browser: Browser!
     private var window: NSWindow?
     private var activationPolicy: NSApplication.ActivationPolicy!
+    private var savedTabOverviewPref: Bool = false
+    private var savedTabOverviewStore: Any?
 
     override class func setUp() {
         TestWorld.enter()
@@ -18,8 +20,11 @@ final class TabOverviewTests: XCTestCase {
         _ = NSApplication.shared
         activationPolicy = NSApp.activationPolicy()
         NSApp.setActivationPolicy(.prohibited)
+        savedTabOverviewStore = Store.settings.object(forKey: "tabs.overview")
+        Store.settings.removeObject(forKey: "tabs.overview")
         ShortcutStore.shared.resetAll()
         browser = Browser(record: WindowRecord())
+        savedTabOverviewPref = browser.prefs.tabOverview
         browser.closeAll()
     }
 
@@ -29,9 +34,152 @@ final class TabOverviewTests: XCTestCase {
         window?.contentView = nil
         window?.close()
         window = nil
+        browser.prefs.tabOverview = savedTabOverviewPref
         browser.closeAll()
         browser = nil
+        if let savedTabOverviewStore {
+            Store.settings.set(savedTabOverviewStore, forKey: "tabs.overview")
+        } else {
+            Store.settings.removeObject(forKey: "tabs.overview")
+        }
         NSApp.setActivationPolicy(activationPolicy)
+    }
+
+    func testTabOverviewPreferenceDefaultsToFalse() {
+        Store.settings.removeObject(forKey: "tabs.overview")
+        let prefs = Preferences()
+        XCTAssertFalse(prefs.tabOverview)
+        XCTAssertNil(Store.settings.object(forKey: "tabs.overview"))
+        XCTAssertFalse(browser.prefs.tabOverview)
+    }
+
+    func testDisabledPreferenceIgnoresOpenTogglePinchShortcutsAndSnapshots() async throws {
+        XCTAssertFalse(browser.prefs.tabOverview)
+        let first = Search.Tab(configuration: Web.configuration())
+        first.show(InternalPage(.settings))
+        let second = Search.Tab(configuration: Web.configuration())
+        second.restore(url: URL(string: "https://example.com/disabled-two")!, title: "Two")
+        browser.prepare(first)
+        browser.prepare(second)
+        browser.insert(first, at: 0)
+        browser.insert(second, at: 1)
+        browser.select(first)
+
+        // openTabOverview() and toggleTabOverview() are no-ops when disabled.
+        browser.openTabOverview()
+        XCTAssertFalse(browser.tabOverview)
+        XCTAssertEqual(browser.overviewProgress, 0, accuracy: 0.001)
+        browser.toggleTabOverview()
+        XCTAssertFalse(browser.tabOverview)
+        XCTAssertEqual(browser.overviewProgress, 0, accuracy: 0.001)
+
+        // Command execution is a no-op when disabled.
+        Command.named("tabs.overview")?.run(browser)
+        XCTAssertFalse(browser.tabOverview)
+
+        // Direct pinch / momentum calls pass straight through without mutating state.
+        let now: TimeInterval = 50
+        XCTAssertFalse(browser.handleOverviewPinch(phase: .began, by: 0, pageZoomed: false, now: now))
+        XCTAssertFalse(browser.handleOverviewPinch(phase: .changed, by: -0.25, pageZoomed: false, now: now))
+        XCTAssertFalse(browser.handleOverviewPinch(phase: .ended, by: 0, pageZoomed: false, now: now))
+        XCTAssertFalse(browser.handleOverviewMomentum(phase: .began))
+        XCTAssertFalse(browser.tabOverview)
+        XCTAssertEqual(browser.overviewProgress, 0, accuracy: 0.001)
+        XCTAssertFalse(browser.overviewMotion.isInteracting)
+
+        // Background snapshot capture skips when disabled.
+        browser.captureVisibleOverviewSnapshots(stageResolution: true, force: true)
+        first.scheduleOverviewSnapshot(after: 0.01, force: true)
+        XCTAssertNil(first.overviewThumbnail)
+        XCTAssertNil(first.overviewStageSnapshot)
+
+        // Window key & magnify hooks pass ⇧⌘\ and trackpad pinch straight through untouched when disabled.
+        let web = first.web
+        let url = URL(string: "https://example.com/disabled-pinch")!
+        first.setAddressOptimistically(url)
+        web.loadHTMLString("<title>Pinch</title><body>Untouched</body>", baseURL: url)
+        let deadline = Date().addingTimeInterval(5)
+        while web.isLoading && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        let hostWindow = NSWindow(
+            contentRect: NSRect(x: -20_000, y: -20_000, width: 900, height: 600),
+            styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        hostWindow.isReleasedWhenClosed = false
+        hostWindow.contentView = NSHostingView(rootView: ContentView(browser: browser))
+        hostWindow.orderBack(nil)
+        self.window = hostWindow
+
+        var magnifyHook: ((NSEvent.Phase, CGFloat, NSPoint) -> Bool)?
+        var keyHook: ((NSEvent) -> NSEvent?)?
+        for _ in 0..<50 {
+            magnifyHook = ContentView.magnifyHooks[ObjectIdentifier(browser)]
+            keyHook = ContentView.keyHooks[ObjectIdentifier(browser)]
+            if magnifyHook != nil && keyHook != nil { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let handle = try XCTUnwrap(magnifyHook)
+        let take = try XCTUnwrap(keyHook)
+        let center = NSPoint(x: hostWindow.frame.width / 2, y: hostWindow.frame.height / 2)
+
+        web.magnification = 1.0
+        XCTAssertFalse(handle(.began, 0, center))
+        XCTAssertFalse(handle(.changed, -0.25, center))
+        XCTAssertEqual(browser.overviewProgress, 0, accuracy: 0.001)
+        XCTAssertFalse(handle(.ended, 0, center))
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertFalse(browser.tabOverview)
+        XCTAssertEqual(web.magnification, 1.0, accuracy: 0.0001)
+
+        let shortcut = try keyEvent(characters: "|", unshifted: "\\", keyCode: 42, modifiers: [.command, .shift], in: hostWindow)
+        XCTAssertNotNil(take(shortcut), "⇧⌘\\ must pass straight through when Tab Overview is disabled")
+        XCTAssertFalse(browser.tabOverview)
+    }
+
+    func testTogglingPreferenceOffWhileOpenDismissesOverviewImmediately() {
+        browser.prefs.tabOverview = true
+        let active = Search.Tab(configuration: Web.configuration())
+        active.show(InternalPage(.settings))
+        let sleeping = Search.Tab(configuration: Web.configuration())
+        sleeping.restore(url: URL(string: "https://example.com/sleeping-toggle-off")!, title: "Sleeping")
+        browser.prepare(active)
+        browser.prepare(sleeping)
+        browser.insert(active, at: 0)
+        browser.insert(sleeping, at: 1)
+        browser.select(active)
+
+        browser.openTabOverview()
+        XCTAssertTrue(browser.tabOverview)
+        XCTAssertNotNil(browser.overviewMotion.anchorTabID)
+
+        browser.prefs.tabOverview = false
+        XCTAssertFalse(browser.tabOverview)
+        XCTAssertEqual(browser.overviewProgress, 0, accuracy: 0.001)
+        XCTAssertFalse(browser.overviewMotion.isInteracting)
+        XCTAssertFalse(browser.overviewMotion.isSettling)
+        XCTAssertNil(browser.overviewMotion.anchorTabID)
+        XCTAssertNil(browser.overviewMotion.closingSnapshot)
+        XCTAssertTrue(sleeping.asleep)
+        XCTAssertNil(sleeping.built)
+
+        // Turning off mid-pinch resets pinch state and avoids intercepting the remainder of the gesture.
+        browser.prefs.tabOverview = true
+        browser.openTabOverview()
+        var now: TimeInterval = 90
+        XCTAssertTrue(browser.handleOverviewPinch(phase: .began, by: 0, pageZoomed: false, now: now))
+        XCTAssertTrue(browser.handleOverviewPinch(phase: .changed, by: 0.08, pageZoomed: false, now: now))
+        XCTAssertTrue(browser.overviewMotion.isInteracting)
+        now += 0.05
+        browser.prefs.tabOverview = false
+        XCTAssertFalse(browser.tabOverview)
+        XCTAssertFalse(browser.overviewMotion.isInteracting)
+        XCTAssertFalse(browser.handleOverviewPinch(phase: .changed, by: 0.16, pageZoomed: false, now: now))
+        XCTAssertFalse(browser.handleOverviewPinch(phase: .ended, by: 0, pageZoomed: false, now: now))
+        XCTAssertFalse(browser.handleOverviewMomentum(phase: .began))
     }
 
     func testCommandRegisteredAndDefaultShortcutIsShiftCommandBackslash() {
@@ -60,6 +208,7 @@ final class TabOverviewTests: XCTestCase {
     }
 
     func testOpenAndDismissNeverWakesSleepingTabs() {
+        browser.prefs.tabOverview = true
         let active = Search.Tab(configuration: Web.configuration())
         active.show(InternalPage(.settings))
         let sleeping = Search.Tab(configuration: Web.configuration())
@@ -90,6 +239,7 @@ final class TabOverviewTests: XCTestCase {
     }
 
     func testCloseFromOverviewKeepsOverviewOpenAndNeverWakesSleepingTabs() {
+        browser.prefs.tabOverview = true
         let first = Search.Tab(configuration: Web.configuration())
         first.show(InternalPage(.settings))
         let second = Search.Tab(configuration: Web.configuration())
@@ -131,6 +281,7 @@ final class TabOverviewTests: XCTestCase {
     }
 
     func testPickingCardSelectsTabAndDismissesOverview() {
+        browser.prefs.tabOverview = true
         let first = Search.Tab(configuration: Web.configuration())
         first.show(InternalPage(.settings))
         let second = Search.Tab(configuration: Web.configuration())
@@ -148,6 +299,7 @@ final class TabOverviewTests: XCTestCase {
     }
 
     func testSelectingTabFromBarOrSidebarWhileOverviewOpenTargetsSelectedTab() async throws {
+        browser.prefs.tabOverview = true
         let first = Search.Tab(configuration: Web.configuration())
         first.show(InternalPage(.settings))
         let second = Search.Tab(configuration: Web.configuration())
@@ -195,6 +347,7 @@ final class TabOverviewTests: XCTestCase {
     }
 
     func testNewTabFromOverviewOpensNewTabAndDismissesOverviewWithoutWakingSleepingTabs() {
+        browser.prefs.tabOverview = true
         let first = Search.Tab(configuration: Web.configuration())
         first.show(InternalPage(.settings))
         let sleeping = Search.Tab(configuration: Web.configuration())
@@ -217,6 +370,7 @@ final class TabOverviewTests: XCTestCase {
     }
 
     func testKeyboardToggleNavigateConfirmAndEscape() async throws {
+        browser.prefs.tabOverview = true
         let first = Search.Tab(configuration: Web.configuration())
         first.show(InternalPage(.settings))
         let second = Search.Tab(configuration: Web.configuration())
@@ -283,6 +437,7 @@ final class TabOverviewTests: XCTestCase {
     }
 
     func testOverlayRendersAcrossHorizontalVerticalAndFoldedLayouts() {
+        browser.prefs.tabOverview = true
         let tab = Search.Tab(configuration: Web.configuration())
         tab.restore(url: URL(string: "https://example.com")!, title: "Example")
         browser.prepare(tab)
@@ -303,6 +458,7 @@ final class TabOverviewTests: XCTestCase {
     }
 
     func testPinchInOpensAndPinchOutDismissesWithoutWakingSleepingTabs() async throws {
+        browser.prefs.tabOverview = true
         let active = Search.Tab(configuration: Web.configuration())
         active.show(InternalPage(.settings))
         let sleeping = Search.Tab(configuration: Web.configuration())
@@ -354,6 +510,7 @@ final class TabOverviewTests: XCTestCase {
     }
 
     func testPinchReleaseThresholdsAndInwardPinchIgnoredWhenOpen() async throws {
+        browser.prefs.tabOverview = true
         let tab = Search.Tab(configuration: Web.configuration())
         tab.show(InternalPage(.settings))
         browser.prepare(tab)
@@ -404,6 +561,7 @@ final class TabOverviewTests: XCTestCase {
     }
 
     func testPinchOutWhileHoveringOtherTabActivatesHoveredTab() async throws {
+        browser.prefs.tabOverview = true
         let first = Search.Tab(configuration: Web.configuration())
         first.show(InternalPage(.settings))
         let second = Search.Tab(configuration: Web.configuration())
@@ -488,6 +646,7 @@ final class TabOverviewTests: XCTestCase {
     }
 
     func testHapticLatchFiresOncePerThresholdCrossingAndResetsOnReversal() async throws {
+        browser.prefs.tabOverview = true
         let tab = Search.Tab(configuration: Web.configuration())
         tab.show(InternalPage(.settings))
         browser.prepare(tab)
@@ -523,6 +682,7 @@ final class TabOverviewTests: XCTestCase {
     }
 
     func testPartialPinchReversalAndCancelledNeverHangIntermediateProgress() async throws {
+        browser.prefs.tabOverview = true
         let tab = Search.Tab(configuration: Web.configuration())
         tab.show(InternalPage(.settings))
         browser.prepare(tab)
@@ -561,6 +721,7 @@ final class TabOverviewTests: XCTestCase {
     }
 
     func testPinchYieldsWhenPageIsZoomedInOrPinchingOutToZoom() {
+        browser.prefs.tabOverview = true
         let tab = Search.Tab(configuration: Web.configuration())
         tab.show(InternalPage(.settings))
         browser.prepare(tab)
@@ -584,6 +745,7 @@ final class TabOverviewTests: XCTestCase {
     }
 
     func testContentViewMagnifyHookRespectsPageZoomAndTogglesOverview() async throws {
+        browser.prefs.tabOverview = true
         let tab = Search.Tab(configuration: Web.configuration())
         let web = tab.web
         browser.prepare(tab)
@@ -638,6 +800,7 @@ final class TabOverviewTests: XCTestCase {
     }
 
     func testStrictPerGestureOwnershipAndMomentumWithoutMutatingWebView() async throws {
+        browser.prefs.tabOverview = true
         let tab = Search.Tab(configuration: Web.configuration())
         let web = tab.web
         tab.setAddressOptimistically(URL(string: "https://example.com/per-gesture")!)
@@ -701,6 +864,7 @@ final class TabOverviewTests: XCTestCase {
     }
 
     func testExplicitUserZoomIsPreservedWhenOverviewOpensAndDismisses() {
+        browser.prefs.tabOverview = true
         let tab = Search.Tab(configuration: Web.configuration())
         let web = tab.web
         tab.setAddressOptimistically(URL(string: "https://example.com/user-zoom")!)
@@ -722,6 +886,7 @@ final class TabOverviewTests: XCTestCase {
     }
 
     func testTypeToFilterEditsQueryAndFirstEscapeClearsFilterBeforeDismissing() async throws {
+        browser.prefs.tabOverview = true
         let first = Search.Tab(configuration: Web.configuration())
         first.show(InternalPage(.settings))
         let second = Search.Tab(configuration: Web.configuration())

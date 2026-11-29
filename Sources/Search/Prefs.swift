@@ -1446,6 +1446,11 @@ final class Preferences: ObservableObject {
     /// adds a command, so there is no switch. Still a property, for the
     /// code that asks and the tests that turn it off; never written.
     @Published var splitView = true
+    /// Shows open tabs in the active space as a visual grid (⇧⌘\ or pinch inward).
+    /// Off unless turned on, so trackpad pinches only zoom the page.
+    @Published var tabOverview: Bool {
+        didSet { store.set(tabOverview, forKey: "tabs.overview") }
+    }
     /// ⌃W, ⌃R, ⌃M and ⌃O on the ⌃Tab switcher's card picked, with the keys
     /// listed under the tabs (see TabSwitcher.Action).
     /// Always on since the Settings rework (Drice, 24 Oct 2026): it only
@@ -1625,6 +1630,7 @@ final class Preferences: ObservableObject {
         tabLife = TabLife(rawValue: store.integer(forKey: "tabs.close.after")) ?? .never
         sleepPace = SleepPace.chosen
         showsLoadingLine = store.bool(forKey: "fold.loadingLine")
+        tabOverview = store.bool(forKey: "tabs.overview")
         lazyTabs = store.bool(forKey: "tabs.lazy")
         // Built in, with no switch since 27 Nov 2026; a choice made before stands (see Retired).
         newTabAfterLast = Retired.on("tabs.newAfterLast", store)
@@ -1958,6 +1964,7 @@ final class Preferences: ObservableObject {
         take(\.tabClickRenames, store.bool(forKey: "tabs.clickRenames"))
         take(\.instantMotion, store.bool(forKey: Motion.instantKey))
         take(\.showsTabShortcuts, store.bool(forKey: "tabs.shortcuts"))
+        take(\.tabOverview, store.bool(forKey: "tabs.overview"))
         take(\.spacesOnCommand, store.bool(forKey: Preferences.spacesOnCommandKey))
         take(\.bookmarksBar, store.bool(forKey: "bookmarks.bar"))
         take(\.bookmarksInSidebar, store.bool(forKey: "bookmarks.side"))

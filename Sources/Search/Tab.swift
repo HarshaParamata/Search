@@ -2085,6 +2085,10 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
         force: Bool,
         completion: ((NSImage?) -> Void)?
     ) {
+        if let browser = delegate as? Browser, !browser.prefs.tabOverview {
+            completion?(nil)
+            return
+        }
         let existing = stageResolution ? (overviewStageSnapshot ?? overviewThumbnail) : overviewThumbnail
         guard canCaptureOverviewSnapshot,
               let web = built,
@@ -2252,6 +2256,7 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
     /// Decodes `overviewThumbnail` asynchronously on a background queue from the saved
     /// `picture` data when available, without waking or building any `WKWebView`.
     func hydrateOverviewThumbnailFromPictureIfNeeded() {
+        if let browser = delegate as? Browser, !browser.prefs.tabOverview { return }
         guard !shy, page == nil, !isBlank,
               let url = address,
               let picture,
@@ -2281,15 +2286,23 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
     /// Schedules a debounced 720px overview snapshot capture without waking sleeping tabs.
     func scheduleOverviewSnapshot(after delay: TimeInterval = 0.5, force: Bool = false) {
         overviewSnapshotWork?.cancel()
+        overviewSnapshotWork = nil
+        if let browser = delegate as? Browser, !browser.prefs.tabOverview { return }
         guard canCaptureOverviewSnapshot else { return }
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.overviewSnapshotWork = nil
+            if let browser = self.delegate as? Browser, !browser.prefs.tabOverview { return }
             guard self.canCaptureOverviewSnapshot else { return }
             self.captureOverviewSnapshotIfNeeded(force: force)
         }
         overviewSnapshotWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    func cancelOverviewSnapshotWork() {
+        overviewSnapshotWork?.cancel()
+        overviewSnapshotWork = nil
     }
 
     /// Releases only the high-resolution active stage snapshot while preserving the
